@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -93,6 +93,47 @@ test('all matrix combinations generate non-interactively', () => {
     }
   } finally {
     rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+test('published package refuses to overwrite an existing .gitignore or .npmrc in the current directory', () => {
+  // npm drops nested .gitignore/.npmrc from the tarball, so exercise the packed
+  // artifact users install rather than this checkout.
+  const workspace = mkdtempSync(path.join(tmpdir(), 'boilerplate-packed-'));
+  try {
+    const pack = spawnSync('npm', ['pack', '--json', '--pack-destination', workspace], { cwd: root, encoding: 'utf8' });
+    assert.equal(pack.status, 0, pack.stderr);
+    const [{ filename }] = JSON.parse(pack.stdout);
+    const extract = spawnSync('tar', ['-xzf', path.join(workspace, filename), '-C', workspace], { encoding: 'utf8' });
+    assert.equal(extract.status, 0, extract.stderr);
+    const packaged = path.join(workspace, 'package');
+    symlinkSync(path.join(root, 'node_modules'), path.join(packaged, 'node_modules'), 'dir');
+    const generate = cwd => spawnSync(process.execPath, [
+      path.join(packaged, 'bin/index.js'), '.', '--yes', '--auth', 'none', '--orm', 'none', '--payments', 'none',
+    ], { cwd, encoding: 'utf8' });
+
+    for (const dotfile of ['.gitignore', '.npmrc']) {
+      const cwd = path.join(workspace, `existing${dotfile}`);
+      mkdirSync(cwd);
+      writeFileSync(path.join(cwd, dotfile), 'user-owned\n');
+      const result = generate(cwd);
+      assert.equal(result.status, 1, `Existing ${dotfile} was not reported as a conflict:\n${result.stdout}`);
+      assert.match(result.stderr, /Files already exist in current directory/);
+      assert.ok(result.stderr.includes(`• ${dotfile}`), result.stderr);
+      assert.equal(readFileSync(path.join(cwd, dotfile), 'utf8'), 'user-owned\n');
+      assert.ok(!existsSync(path.join(cwd, 'package.json')));
+    }
+
+    const empty = path.join(workspace, 'empty');
+    mkdirSync(empty);
+    const result = generate(empty);
+    assert.equal(result.status, 0, result.stderr || result.stdout);
+    assert.ok(readFileSync(path.join(empty, '.gitignore'), 'utf8').includes('/node_modules'));
+    assert.ok(readFileSync(path.join(empty, '.npmrc'), 'utf8').includes('engine-strict=true'));
+    assert.ok(!existsSync(path.join(empty, 'gitignore.template')));
+    assert.ok(!existsSync(path.join(empty, 'npmrc.template')));
+  } finally {
+    rmSync(workspace, { recursive: true, force: true });
   }
 });
 
