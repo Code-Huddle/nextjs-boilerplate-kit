@@ -10,6 +10,14 @@ import inquirer from 'inquirer';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const program = new Command();
 
+// npm excludes nested dotfiles such as .gitignore and .npmrc from package
+// tarballs. The base template ships publish-safe aliases for them, and
+// generation restores the intended names.
+const publishSafeDotfiles = [
+  ['gitignore.template', '.gitignore'],
+  ['npmrc.template', '.npmrc'],
+];
+
 const parseBoolean = (value) => {
   if (typeof value === 'boolean') return value;
   if (['true', '1', 'yes'].includes(value.toLowerCase())) return true;
@@ -187,9 +195,14 @@ program
 
     // Check for file conflicts in current directory
     if (isCurrentDir) {
-      const templateFiles = await fs.readdir(templateDir);
+      // Check the restored dotfile names too: the aliases are moved over them
+      // after copying, which would otherwise replace the user's files.
+      const restoredNames = new Map(publishSafeDotfiles);
+      const templateFiles = new Set((await fs.readdir(templateDir)).flatMap(
+        file => (restoredNames.has(file) ? [file, restoredNames.get(file)] : [file]),
+      ));
       const existingFiles = await fs.readdir(targetDir);
-      const conflicts = templateFiles.filter(file => existingFiles.includes(file));
+      const conflicts = [...templateFiles].filter(file => existingFiles.includes(file));
       if (conflicts.length > 0) {
         console.error(chalk.red.bold('\n❌ Error: Files already exist in current directory!'));
         console.error(chalk.red('   Conflicting files:'));
@@ -343,12 +356,8 @@ program
         },
       });
 
-      // npm excludes nested dotfiles such as .gitignore and .npmrc from package
-      // tarballs. Ship publish-safe aliases and restore the intended names here.
-      for (const [sourceName, targetName] of [
-        ['gitignore.template', '.gitignore'],
-        ['npmrc.template', '.npmrc'],
-      ]) {
+      // Restore the intended names of the publish-safe dotfile aliases.
+      for (const [sourceName, targetName] of publishSafeDotfiles) {
         const source = path.join(targetDir, sourceName);
         if (await fs.pathExists(source)) {
           await fs.move(source, path.join(targetDir, targetName), { overwrite: true });
